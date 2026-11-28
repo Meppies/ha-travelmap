@@ -36,7 +36,7 @@
  *   photo_line: false       # line between a photo and its marker
  */
 
-const VERSION = "0.12.0";
+const VERSION = "0.13.0";
 
 const DEFAULTS = {
   entry: undefined,
@@ -171,6 +171,7 @@ const TEXT = {
     no_integration: "The Travel map integration is not set up.",
     no_trips: "No trips found in the folder.",
     no_folder: "The folder {path} is not available yet. Add the network storage in Settings → System → Storage; the map appears by itself.",
+    no_folder_generic: "The folder with your trips is not available yet; the map appears by itself. An administrator can check the storage under Settings → System → Storage.",
     no_map: "The Home Assistant map could not be loaded.",
     no_places: "This trip has no places with coordinates.",
     error: "Travel map",
@@ -241,6 +242,7 @@ const TEXT = {
     no_integration: "De integratie Reiskaart is niet ingesteld.",
     no_trips: "Geen reizen gevonden in de map.",
     no_folder: "De map {path} is nog niet beschikbaar. Voeg de netwerkopslag toe via Instellingen → Systeem → Opslag; de kaart verschijnt daarna vanzelf.",
+    no_folder_generic: "De map met je reizen is nog niet beschikbaar; de kaart verschijnt daarna vanzelf. Een beheerder kan de opslag controleren via Instellingen → Systeem → Opslag.",
     no_map: "De kaart van Home Assistant kon niet worden geladen.",
     no_places: "Deze reis heeft geen plekken met coördinaten.",
     error: "Reiskaart",
@@ -811,7 +813,11 @@ class TravelmapCard extends HTMLElement {
     if (this._trips.length === 0) {
       const waiting = this._shownEntries().find((entry) => entry.available === false);
       this._message(
-        waiting ? this._t("no_folder").replace("{path}", waiting.path || "") : this._t("no_trips")
+        waiting
+          ? waiting.path
+            ? this._t("no_folder").replace("{path}", waiting.path)
+            : this._t("no_folder_generic")
+          : this._t("no_trips")
       );
       this._retryLater();
       return;

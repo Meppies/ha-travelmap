@@ -68,6 +68,11 @@ TYPE_ASCII = 2
 TYPE_RATIONAL = 5
 
 type Coordinates = tuple[float, float]
+# Coordinates found in EXIF, per file, keyed on what the file is: path plus
+# modification time and size. A place without GPS data is remembered too
+# (None), so the next scan reads nothing again.
+type ExifCache = dict[tuple[str, int, int], Coordinates | None]
+EXIF_CACHE_LIMIT = 50000
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +82,7 @@ class MediaItem:
     file: str
     kind: str
     size: int
+    mtime_ns: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -239,16 +245,29 @@ def _valid(latitude: float, longitude: float) -> Coordinates | None:
     return round(latitude, 6), round(longitude, 6)
 
 
-def _exif_coordinates(place_dir: Path, media: tuple[MediaItem, ...]) -> Coordinates | None:
-    """Return the coordinates of the first JPEG that carries them."""
+def _exif_coordinates(
+    place_dir: Path, media: tuple[MediaItem, ...], cache: ExifCache
+) -> Coordinates | None:
+    """Return the coordinates of the first JPEG that carries them.
+
+    What one file holds is remembered across scans (see ExifCache): a folder
+    of photos without any GPS data costs one read per file, not one per scan.
+    """
     for item in media:
         if item.file.rsplit(".", 1)[-1].lower() not in JPEG_EXTENSIONS:
             continue
-        try:
-            with (place_dir / item.file).open("rb") as handle:
-                found = read_exif_gps(handle.read(EXIF_READ_LIMIT))
-        except OSError:
-            continue
+        key = (str(place_dir / item.file), item.mtime_ns, item.size)
+        if key in cache:
+            found = cache[key]
+        else:
+            try:
+                with (place_dir / item.file).open("rb") as handle:
+                    found = read_exif_gps(handle.read(EXIF_READ_LIMIT))
+            except OSError:
+                continue
+            if len(cache) >= EXIF_CACHE_LIMIT:
+                cache.clear()
+            cache[key] = found
         if found is not None:
             return found
     return None
@@ -281,7 +300,15 @@ def _collect_media(place_dir: Path) -> tuple[MediaItem, ...]:
         kind = MEDIA_EXTENSIONS.get(item.suffix.lower().lstrip("."))
         if kind is None or item.name.startswith(".") or not item.is_file():
             continue
-        media.append(MediaItem(file=item.name, kind=kind, size=item.stat().st_size))
+        stat_result = item.stat()
+        media.append(
+            MediaItem(
+                file=item.name,
+                kind=kind,
+                size=stat_result.st_size,
+                mtime_ns=stat_result.st_mtime_ns,
+            )
+        )
     return tuple(media)
 
 
@@ -326,7 +353,7 @@ def _text(value: Any) -> str | None:
     return str(value) if value not in (None, "") else None
 
 
-def _scan_trip(trip_dir: Path, warnings: list[str]) -> Trip:
+def _scan_trip(trip_dir: Path, warnings: list[str], cache: ExifCache) -> Trip:
     meta = _load_meta(trip_dir, warnings)
     manual = meta.get("places")
     if not isinstance(manual, dict):
@@ -340,6 +367,11 @@ def _scan_trip(trip_dir: Path, warnings: list[str]) -> Trip:
         _subfolders(trip_dir),
         key=lambda item: (listed.get(item.name, len(listed)), natural_key(item.name)),
     )
+    for listed_name in listed:
+        if not (trip_dir / str(listed_name)).is_dir():
+            warnings.append(
+                f"{trip_dir.name}: {listed_name} is listed in trip.yaml but is not a folder"
+            )
     title = _text(meta.get("title")) or trip_dir.name
     places = []
     # Photos in the trip folder itself: the trip is its own first place.
@@ -348,7 +380,7 @@ def _scan_trip(trip_dir: Path, warnings: list[str]) -> Trip:
         coordinates = _manual_coordinates(meta)
         direct_source: str | None = "trip.yaml"
         if coordinates is None:
-            coordinates = _exif_coordinates(trip_dir, direct)
+            coordinates = _exif_coordinates(trip_dir, direct, cache)
             direct_source = "exif"
         if coordinates is None:
             direct_source = None
@@ -374,7 +406,7 @@ def _scan_trip(trip_dir: Path, warnings: list[str]) -> Trip:
         coordinates = _manual_coordinates(entry)
         source: str | None = "trip.yaml"
         if coordinates is None:
-            coordinates = _exif_coordinates(place_dir, media)
+            coordinates = _exif_coordinates(place_dir, media, cache)
             source = "exif"
         if coordinates is None:
             source = None
@@ -406,12 +438,20 @@ def _scan_trip(trip_dir: Path, warnings: list[str]) -> Trip:
     )
 
 
-def scan_library(root: Path) -> Library:
+def scan_library(root: Path, cache: ExifCache | None = None) -> Library:
+    """Scan the root folder, reusing the EXIF cache it is given.
+
+    Raises OSError when the folder cannot be read.
+    """
+    return _scan_library(root, {} if cache is None else cache)
+
+
+def _scan_library(root: Path, cache: ExifCache) -> Library:
     """Scan the root folder. Raises OSError when it cannot be read."""
     if not root.is_dir():
         raise FileNotFoundError(f"{root} is not a folder")
     warnings: list[str] = []
-    trips = [_scan_trip(trip_dir, warnings) for trip_dir in _subfolders(root)]
+    trips = [_scan_trip(trip_dir, warnings, cache) for trip_dir in _subfolders(root)]
     # Newest trip first; trips without a start date go last.
     trips.sort(key=lambda trip: natural_key(trip.id))
     trips.sort(key=lambda trip: trip.start or "", reverse=True)

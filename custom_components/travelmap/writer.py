@@ -5,8 +5,10 @@ Blocking; runs in the executor.
 
 from __future__ import annotations
 
+import contextlib
 import os
 from pathlib import Path
+import tempfile
 from typing import Any
 
 import yaml
@@ -60,14 +62,20 @@ def _read(root: Path, trip: str) -> tuple[Path, str, dict[str, Any]]:
 
 
 def _write(path: Path, header: str, data: dict[str, Any]) -> Path:
-    """Write beside the file and swap, so a failure never leaves half a file."""
+    """Write beside the file and swap, so a failure never leaves half a file.
+
+    The temporary file has a unique name, so two writes to the same trip
+    cannot take each other's file away.
+    """
     body = yaml.safe_dump(data, sort_keys=False, allow_unicode=True, default_flow_style=False)
-    temporary = path.with_name(f".{path.name}.tmp")
+    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    os.close(handle)
     try:
-        temporary.write_text(header + (body if data else ""), encoding="utf-8")
+        Path(temporary).write_text(header + (body if data else ""), encoding="utf-8")
         os.replace(temporary, path)
     except OSError:
-        temporary.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
         raise
     return path
 

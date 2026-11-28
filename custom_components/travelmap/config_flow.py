@@ -17,7 +17,7 @@ from homeassistant.helpers.selector import (
     NumberSelectorMode,
     TextSelector,
 )
-import probatio as vol
+import probatio
 
 from .const import (
     CONF_PATH,
@@ -30,10 +30,10 @@ from .const import (
 )
 from .coordinator import TravelmapConfigEntry
 
-PATH_SCHEMA = vol.Schema({vol.Required(CONF_PATH): TextSelector()})
-OPTIONS_SCHEMA = vol.Schema(
+PATH_SCHEMA = probatio.Schema({probatio.Required(CONF_PATH): TextSelector()})
+OPTIONS_SCHEMA = probatio.Schema(
     {
-        vol.Required(CONF_SCAN_INTERVAL): NumberSelector(
+        probatio.Required(CONF_SCAN_INTERVAL): NumberSelector(
             NumberSelectorConfig(
                 min=MIN_SCAN_INTERVAL,
                 max=MAX_SCAN_INTERVAL,

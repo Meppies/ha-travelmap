@@ -6,6 +6,7 @@ on:
   pull_request:
   schedule:
     - cron: "17 4 * * 1"
+    - cron: "37 4 * * 3"
   workflow_dispatch:
 
 permissions:
@@ -46,3 +47,52 @@ jobs:
         run: |
           node --check custom_components/travelmap/www/travelmap-card.js
           node --check custom_components/travelmap/www/travelmap-panel.js
+
+  # The card's flat projection, timed flights, relief and label filtering ride
+  # on private parts of Home Assistant's map component. This probe runs the
+  # card against a real Home Assistant so a future release that renames those
+  # parts fails here. On Wednesdays it runs the latest developer release.
+  engine-probe:
+    name: Card probe against live Home Assistant
+    needs: tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Home Assistant
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          python -m pip install --upgrade pip packaging
+          if [ "$SCHEDULE" = "37 4 * * 3" ]; then
+            beta=$(python - <<'PYEOF'
+          import json
+          import urllib.request
+
+          from packaging.version import Version
+
+          data = json.load(urllib.request.urlopen("https://pypi.org/pypi/homeassistant/json"))
+          pre = [Version(v) for v in data["releases"] if Version(v).is_prerelease]
+          print(max(pre) if pre else "")
+          PYEOF
+            )
+            echo "Testing the latest developer release: ${beta:-none}"
+            if [ -n "$beta" ]; then
+              pip install "homeassistant==$beta" home-assistant-frontend
+            else
+              pip install homeassistant home-assistant-frontend
+            fi
+          else
+            pip install homeassistant home-assistant-frontend
+          fi
+      - name: Install Playwright
+        run: |
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+      - name: Probe
+        run: node scripts/ci_probe.mjs

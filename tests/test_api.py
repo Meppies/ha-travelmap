@@ -22,7 +22,10 @@ BASE = "/api/travelmap/media/entry1"
 
 
 async def test_websocket_library(
-    hass: HomeAssistant, mock_entry: MockConfigEntry, hass_ws_client: WebSocketGenerator
+    hass: HomeAssistant,
+    mock_entry: MockConfigEntry,
+    library_root: Path,
+    hass_ws_client: WebSocketGenerator,
 ) -> None:
     """The card gets every trip, with a URL per media file."""
     await setup_integration(hass, mock_entry)
@@ -32,6 +35,7 @@ async def test_websocket_library(
     assert response["success"]
     (entry,) = response["result"]["entries"]
     assert (entry["entry_id"], entry["title"], entry["available"]) == ("entry1", "trips", True)
+    assert entry["path"] == str(library_root)
     japan = entry["trips"][0]
     assert japan["id"] == "2026-japan"
     assert japan["start"] == "2026-04-01"
@@ -44,6 +48,24 @@ async def test_websocket_library(
     ]
     assert japan["places"][2]["latitude"] is None
     assert japan["places"][3]["source"] == "exif"
+
+
+async def test_websocket_library_path_for_admins_only(
+    hass: HomeAssistant,
+    mock_entry: MockConfigEntry,
+    hass_ws_client: WebSocketGenerator,
+    hass_read_only_access_token: str,
+) -> None:
+    """The folder path names a place on the server, so it stays with admins."""
+    await setup_integration(hass, mock_entry)
+    reader = await hass_ws_client(hass, hass_read_only_access_token)
+    await reader.send_json_auto_id({"type": "travelmap/library"})
+    response = await reader.receive_json()
+    assert response["success"]
+    (entry,) = response["result"]["entries"]
+    assert "path" not in entry
+    assert entry["available"] is True
+    assert entry["trips"]
 
 
 async def test_media_view(

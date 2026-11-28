@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -146,3 +147,19 @@ def test_reorder_places(tmp_path: Path) -> None:
     (fresh / "trip.yaml").write_text("places: [a]\n", encoding="utf-8")
     with pytest.raises(TripFileError):
         reorder_places(tmp_path, "fresh", ["a"])
+
+
+def test_two_writers_on_one_file_do_not_clash(tmp_path: Path) -> None:
+    """Every write works in its own temporary file, so none takes another's."""
+    (tmp_path / "trip").mkdir()
+
+    def save(index: int) -> Path:
+        return update_trip_file(tmp_path, "trip", {"title": f"Trip {index}"})
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        paths = list(pool.map(save, range(2)))
+
+    written = tmp_path / "trip" / "trip.yaml"
+    assert set(paths) == {written}
+    assert yaml.safe_load(written.read_text())["title"] in ("Trip 0", "Trip 1")
+    assert [item.name for item in (tmp_path / "trip").iterdir()] == ["trip.yaml"]

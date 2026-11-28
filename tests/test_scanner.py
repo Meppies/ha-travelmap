@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from custom_components.travelmap.scanner import (
+    ExifCache,
     Library,
     natural_key,
     read_exif_gps,
@@ -226,3 +228,54 @@ def test_trip_folder_with_photos(tmp_path: Path) -> None:
     assert library.missing == ["Bali", "Ibiza/beach"]
     assert library.has_media("Bali", "_", "b.jpg")
     assert any("Bali: no coordinates" in warning for warning in library.warnings)
+
+
+def test_exif_cache_holds_reads(tmp_path: Path) -> None:
+    """A second scan reads nothing again; a file with a new stamp is read again."""
+    trip = tmp_path / "trip"
+    (trip / "a").mkdir(parents=True)
+    plain = trip / "a" / "0.jpg"
+    plain.write_bytes(PLAIN_JPEG)
+    (trip / "a" / "1.jpg").write_bytes(exif_jpeg(1.5, 2.5))
+
+    cache: ExifCache = {}
+    assert scan_library(tmp_path, cache).trips[0].places[0].latitude == 1.5
+    assert len(cache) == 2
+
+    opened: list[str] = []
+    real_open = Path.open
+
+    def spy_open(self: Path, *args: object, **kwargs: object) -> object:
+        opened.append(str(self))
+        return real_open(self, *args, **kwargs)
+
+    with patch.object(Path, "open", spy_open):
+        assert scan_library(tmp_path, cache).trips[0].places[0].latitude == 1.5
+    assert opened == []
+
+    stamp = plain.stat().st_mtime_ns + 1_000_000_000
+    os.utime(plain, ns=(stamp, stamp))
+    with patch.object(Path, "open", spy_open):
+        assert scan_library(tmp_path, cache).trips[0].places[0].latitude == 1.5
+    assert opened == [str(plain)]
+
+    # A full cache starts over instead of growing without limit.
+    (trip / "b").mkdir()
+    (trip / "b" / "0.jpg").write_bytes(PLAIN_JPEG)
+    with patch("custom_components.travelmap.scanner.EXIF_CACHE_LIMIT", 1):
+        scan_library(tmp_path, cache)
+    assert len(cache) == 1
+
+
+def test_place_without_folder_is_reported(tmp_path: Path) -> None:
+    """A place listed in trip.yaml whose folder is missing does not go quietly."""
+    trip = tmp_path / "trip"
+    (trip / "here").mkdir(parents=True)
+    (trip / "here" / "1.jpg").write_bytes(exif_jpeg(1.5, 2.5))
+    (trip / "trip.yaml").write_text(
+        "places:\n  here:\n    lat: 1.0\n    lon: 2.0\n  gone:\n    lat: 3.0\n    lon: 4.0\n",
+        encoding="utf-8",
+    )
+    library = scan_library(tmp_path)
+    assert [place.id for place in library.trips[0].places] == ["here"]
+    assert any("gone" in warning and "not a folder" in warning for warning in library.warnings)
