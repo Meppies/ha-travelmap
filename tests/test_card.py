@@ -73,7 +73,7 @@ def _setup(hass: HomeAssistant, resources: Any, mode: str = "storage") -> MagicM
 
 
 async def _url(hass: HomeAssistant) -> str:
-    return await card._async_card_url(hass)
+    return await card._async_card_url(hass, await card._async_version(hass))
 
 
 def test_panel_file_exists() -> None:

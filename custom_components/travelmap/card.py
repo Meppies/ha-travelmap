@@ -10,7 +10,7 @@ from homeassistant.components.http.server import StaticPathConfig
 from homeassistant.core import HomeAssistant
 from homeassistant.loader import async_get_integration
 
-from .const import DOMAIN, LOGGER
+from .const import DATA_STATIC_REGISTERED, DOMAIN, LOGGER
 
 CARD_FILENAME = "travelmap-card.js"
 CARD_URL = f"/{DOMAIN}/{CARD_FILENAME}"
@@ -20,12 +20,15 @@ PANEL_URL = f"/{DOMAIN}/{PANEL_FILENAME}"
 PANEL_PATH = Path(__file__).parent / "www" / PANEL_FILENAME
 PANEL_URL_PATH = DOMAIN
 PANEL_TITLES = {"nl": "Reiskaart"}
-DATA_STATIC_REGISTERED = f"{DOMAIN}_card_static"
 
 
-async def _async_card_url(hass: HomeAssistant) -> str:
+async def _async_version(hass: HomeAssistant) -> str:
     integration = await async_get_integration(hass, DOMAIN)
-    return f"{CARD_URL}?v={integration.version}"
+    return str(integration.version)
+
+
+async def _async_card_url(hass: HomeAssistant, version: str) -> str:
+    return f"{CARD_URL}?v={version}"
 
 
 def _storage_resources(hass: HomeAssistant) -> Any:
@@ -43,7 +46,8 @@ async def async_register_card(hass: HomeAssistant) -> None:
     so it shows up in the card picker. Failures are logged and never block
     setup of the integration.
     """
-    url = await _async_card_url(hass)
+    version = await _async_version(hass)
+    url = await _async_card_url(hass, version)
     try:
         if not hass.data.get(DATA_STATIC_REGISTERED):
             await hass.http.async_register_static_paths(
@@ -58,7 +62,7 @@ async def async_register_card(hass: HomeAssistant) -> None:
     except Exception:  # noqa: BLE001
         LOGGER.warning("Could not register the Travel map card", exc_info=True)
     try:
-        await _async_register_panel(hass, url.split("?")[1])
+        await _async_register_panel(hass, version)
     except Exception:  # noqa: BLE001
         LOGGER.warning("Could not register the Travel map panel", exc_info=True)
 
@@ -73,7 +77,7 @@ async def _async_register_panel(hass: HomeAssistant, version: str) -> None:
         hass,
         webcomponent_name="travelmap-panel",
         frontend_url_path=PANEL_URL_PATH,
-        module_url=f"{PANEL_URL}?{version}",
+        module_url=f"{PANEL_URL}?v={version}",
         sidebar_title=PANEL_TITLES.get(hass.config.language, "Travel map"),
         sidebar_icon="mdi:map-marker-path",
         require_admin=True,
@@ -103,7 +107,7 @@ async def _async_sync_resource(hass: HomeAssistant, url: str) -> None:
 
 async def async_unregister_card(hass: HomeAssistant) -> None:
     """Remove the card resource when the last entry goes."""
-    url = await _async_card_url(hass)
+    url = await _async_card_url(hass, await _async_version(hass))
     try:
         from homeassistant.components import frontend
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 from homeassistant.config_entries import ConfigEntry
@@ -19,7 +20,7 @@ from .const import (
     LOGGER,
     MISSING_FOLDER_INTERVAL,
 )
-from .scanner import EMPTY_LIBRARY, Library, scan_library
+from .scanner import EMPTY_LIBRARY, ExifCache, Library, scan_library
 from .settings import TravelmapSettings
 
 type TravelmapConfigEntry = ConfigEntry[TravelmapCoordinator]
@@ -40,7 +41,12 @@ class TravelmapCoordinator(DataUpdateCoordinator[Library]):
 
     config_entry: TravelmapConfigEntry
 
-    def __init__(self, hass: HomeAssistant, entry: TravelmapConfigEntry) -> None:
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: TravelmapConfigEntry,
+        exif_cache: ExifCache | None = None,
+    ) -> None:
         """Initialise the coordinator."""
         self._interval = timedelta(
             minutes=entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
@@ -50,6 +56,9 @@ class TravelmapCoordinator(DataUpdateCoordinator[Library]):
         )
         self.root = Path(entry.data[CONF_PATH])
         self.last_scan: datetime | None = None
+        # What the EXIF of a file holds is remembered between scans, so a
+        # save or rescan does not read the whole folder tree again.
+        self._exif_cache: ExifCache = {} if exif_cache is None else exif_cache
         # The integration loads before its folder exists, so there is always
         # a library, if only an empty one.
         self.data = EMPTY_LIBRARY
@@ -57,7 +66,9 @@ class TravelmapCoordinator(DataUpdateCoordinator[Library]):
 
     async def _async_update_data(self) -> Library:
         try:
-            library = await self.hass.async_add_executor_job(scan_library, self.root)
+            library = await self.hass.async_add_executor_job(
+                partial(scan_library, self.root, self._exif_cache)
+            )
         except OSError as err:
             if isinstance(err, FileNotFoundError):
                 # Network storage that still has to be added, or a NAS that is

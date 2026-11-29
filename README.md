@@ -146,19 +146,19 @@ autoplay: true
 | `relief` | `true` | Zoomed out, show the land as a satellite picture with relief, so that snow, desert, forest and mountains are visible. See Known limitations for where it comes from. |
 | `name_position` | `top-center` | Where on the photo the place name is shown: `top-left`, `top-center`, `top-right`, `bottom-left`, `bottom-center`, `bottom-right` or `none`. |
 | `year_position` | `top-right` | Where on the photo the year of the trip is shown; same values. The year comes from `start` in `trip.yaml`, otherwise from the folder name. |
-
-In the card editor the two labels are shown on a sample photo: drag each to its spot, or to the box below the photo to hide it. The times are sliders, and the marker icon is chosen from a list.
 | `marker_icon` | none | Your own marker in place of the dot: any icon Home Assistant knows, such as `mdi:kangaroo`, including icons added by other integrations. The card editor offers them in a searchable list. An icon takes the marker colour. |
 | `marker_image` | none | A picture as the marker, such as `/local/kangaroo.svg` (a file in the `www` folder of Home Assistant). It keeps its own colours and wins over `marker_icon`. |
 | `labels` | `few` | Names on the map. `few` shows countries, capitals and cities of a million people or more; `all` shows everything; `none` shows no names. |
 | `marker_size` | `14` | Size of a marker in pixels, 6 to 60. With a marker icon the default is 30. |
-
-The flat world overview always shows the world exactly once, as wide as the card, with the longitude of your home (Settings → System → General) in the middle. What does not fit in the height is cut off at the poles. On very wide cards, such as a 4K or 8K screen without display scaling, markers, buttons and the caption grow with the card. The first photo of a place is fetched during the flight, and each next one while the current one is shown.
 | `show_numbers` | `false` | Number the markers in order of travel. Needs a marker of 18 pixels or more. |
 | `route_line` | `false` | Draw a line between the places, in order of travel. |
 | `photo_line` | `false` | Draw a line between a photo and the marker it came from. |
 | `route_color` | accent colour | Colour of the markers and the lines. |
 | `entry` | all | Title or id of one config entry, when there are several folders. |
+
+The flat world overview always shows the world exactly once, as wide as the card, with the longitude of your home (Settings → System → General) in the middle. What does not fit in the height is cut off at the poles. On very wide cards, such as a 4K or 8K screen without display scaling, markers, buttons and the caption grow with the card. The first photo of a place is fetched during the flight, and each next one while the current one is shown.
+
+In the card editor the two labels are shown on a sample photo: drag each to its spot, or to the box below the photo to hide it. The times are sliders, and the marker icon is chosen from a list.
 
 Click a marker to jump to that place. The card follows the language of the user profile (English or Dutch).
 

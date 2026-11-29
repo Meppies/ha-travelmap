@@ -15,7 +15,7 @@ from homeassistant.components.websocket_api.decorators import (
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.http import KEY_HASS, HomeAssistantView
-import probatio as vol
+import probatio
 
 from .const import DOMAIN, MEDIA_URL_PREFIX
 from .coordinator import TravelmapConfigEntry
@@ -59,14 +59,17 @@ def _trip_payload(entry_id: str, trip: Trip) -> dict[str, Any]:
     }
 
 
-def _entry_payload(entry: TravelmapConfigEntry) -> dict[str, Any]:
-    """Return everything the card and the panel need of one entry."""
+def _entry_payload(entry: TravelmapConfigEntry, *, include_path: bool = True) -> dict[str, Any]:
+    """Return everything the card and the panel need of one entry.
+
+    ``path`` names a folder on the server, so it goes to administrators
+    only; the card shows a shorter message to everyone else.
+    """
     coordinator = entry.runtime_data
     library = coordinator.data
-    return {
+    payload: dict[str, Any] = {
         "entry_id": entry.entry_id,
         "title": entry.title,
-        "path": str(coordinator.root),
         "available": coordinator.last_update_success,
         "last_scan": coordinator.last_scan.isoformat() if coordinator.last_scan else None,
         "trips": [
@@ -75,9 +78,12 @@ def _entry_payload(entry: TravelmapConfigEntry) -> dict[str, Any]:
         ],
         "groups": coordinator.settings.groups_for(library),
     }
+    if include_path:
+        payload["path"] = str(coordinator.root)
+    return payload
 
 
-@websocket_command({vol.Required("type"): f"{DOMAIN}/library"})
+@websocket_command({probatio.Required("type"): f"{DOMAIN}/library"})
 @callback
 def websocket_library(
     hass: HomeAssistant,
@@ -86,10 +92,14 @@ def websocket_library(
 ) -> None:
     """Return every trip of every loaded entry."""
     entries: list[TravelmapConfigEntry] = hass.config_entries.async_loaded_entries(DOMAIN)
-    connection.send_result(msg["id"], {"entries": [_entry_payload(entry) for entry in entries]})
+    is_admin = bool(connection.user and connection.user.is_admin)
+    connection.send_result(
+        msg["id"],
+        {"entries": [_entry_payload(entry, include_path=is_admin) for entry in entries]},
+    )
 
 
-@websocket_command({vol.Required("type"): f"{DOMAIN}/rescan"})
+@websocket_command({probatio.Required("type"): f"{DOMAIN}/rescan"})
 @require_admin
 @async_response
 async def websocket_rescan(
@@ -104,24 +114,24 @@ async def websocket_rescan(
     connection.send_result(msg["id"], {"entries": [_entry_payload(entry) for entry in entries]})
 
 
-ITEM_SCHEMA = vol.Schema({vol.Required("trip"): str, vol.Optional("place"): str})
-GROUP_SCHEMA = vol.Schema(
+ITEM_SCHEMA = probatio.Schema({probatio.Required("trip"): str, probatio.Optional("place"): str})
+GROUP_SCHEMA = probatio.Schema(
     {
-        vol.Optional("id"): str,
-        vol.Required("name"): str,
-        vol.Optional("items", default=list): [ITEM_SCHEMA],
+        probatio.Optional("id"): str,
+        probatio.Required("name"): str,
+        probatio.Optional("items", default=list): [ITEM_SCHEMA],
     }
 )
 
 
 @websocket_command(
     {
-        vol.Required("type"): f"{DOMAIN}/arrange",
-        vol.Required("entry_id"): str,
-        vol.Optional("order"): [str],
-        vol.Optional("groups"): [GROUP_SCHEMA],
-        vol.Optional("place_order"): vol.Schema(
-            {vol.Required("trip"): str, vol.Required("places"): [str]}
+        probatio.Required("type"): f"{DOMAIN}/arrange",
+        probatio.Required("entry_id"): str,
+        probatio.Optional("order"): [str],
+        probatio.Optional("groups"): [GROUP_SCHEMA],
+        probatio.Optional("place_order"): probatio.Schema(
+            {probatio.Required("trip"): str, probatio.Required("places"): [str]}
         ),
     }
 )
@@ -168,19 +178,25 @@ def _clean(value: Any) -> Any:
 
 @websocket_command(
     {
-        vol.Required("type"): f"{DOMAIN}/save",
-        vol.Required("entry_id"): str,
-        vol.Required("trip"): str,
-        vol.Optional("place"): str,
-        vol.Optional("title"): vol.Any(str, None),
-        vol.Optional("country"): vol.Any(str, None),
-        vol.Optional("year"): vol.Any(
-            vol.All(vol.Coerce(int), vol.Range(min=1800, max=2099)), None
+        probatio.Required("type"): f"{DOMAIN}/save",
+        probatio.Required("entry_id"): str,
+        probatio.Required("trip"): str,
+        probatio.Optional("place"): str,
+        probatio.Optional("title"): probatio.Any(str, None),
+        probatio.Optional("country"): probatio.Any(str, None),
+        probatio.Optional("year"): probatio.Any(
+            probatio.All(probatio.Coerce(int), probatio.Range(min=1800, max=2099)), None
         ),
-        vol.Optional("zoom"): vol.Any(vol.All(vol.Coerce(float), vol.Range(min=1, max=20)), None),
-        vol.Optional("name"): vol.Any(str, None),
-        vol.Optional("latitude"): vol.All(vol.Coerce(float), vol.Range(min=-90, max=90)),
-        vol.Optional("longitude"): vol.All(vol.Coerce(float), vol.Range(min=-180, max=180)),
+        probatio.Optional("zoom"): probatio.Any(
+            probatio.All(probatio.Coerce(float), probatio.Range(min=1, max=20)), None
+        ),
+        probatio.Optional("name"): probatio.Any(str, None),
+        probatio.Optional("latitude"): probatio.All(
+            probatio.Coerce(float), probatio.Range(min=-90, max=90)
+        ),
+        probatio.Optional("longitude"): probatio.All(
+            probatio.Coerce(float), probatio.Range(min=-180, max=180)
+        ),
     }
 )
 @require_admin
