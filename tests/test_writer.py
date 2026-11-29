@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import os
 from pathlib import Path
+import stat
 
 import pytest
 import yaml
 
 from custom_components.travelmap.writer import (
+    NEW_FILE_MODE,
     TripFileError,
     reorder_places,
     update_trip_file,
@@ -162,4 +165,45 @@ def test_two_writers_on_one_file_do_not_clash(tmp_path: Path) -> None:
     written = tmp_path / "trip" / "trip.yaml"
     assert set(paths) == {written}
     assert yaml.safe_load(written.read_text())["title"] in ("Trip 0", "Trip 1")
+    assert [item.name for item in (tmp_path / "trip").iterdir()] == ["trip.yaml"]
+
+
+def _mode(path: Path) -> int:
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+def test_permissions_of_the_file_are_kept(tmp_path: Path) -> None:
+    """A save keeps the permissions the trip.yaml already had."""
+    (tmp_path / "trip").mkdir()
+    written = tmp_path / "trip" / "trip.yaml"
+    written.write_text("title: Trip\n", encoding="utf-8")
+    written.chmod(0o664)
+
+    update_trip_file(tmp_path, "trip", {"year": 2024})
+
+    assert _mode(written) == 0o664
+
+
+def test_new_file_is_readable_for_others(tmp_path: Path) -> None:
+    """A trip.yaml created by a save is not left readable by its owner only."""
+    (tmp_path / "trip").mkdir()
+
+    written = update_trip_file(tmp_path, "trip", {"title": "Trip"})
+
+    assert _mode(written) == NEW_FILE_MODE
+
+
+def test_save_goes_on_when_permissions_cannot_be_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A network share that refuses chmod does not stop the save."""
+    (tmp_path / "trip").mkdir()
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise PermissionError("no chmod on this share")
+
+    monkeypatch.setattr(os, "chmod", refuse)
+    written = update_trip_file(tmp_path, "trip", {"title": "Trip"})
+
+    assert yaml.safe_load(written.read_text())["title"] == "Trip"
     assert [item.name for item in (tmp_path / "trip").iterdir()] == ["trip.yaml"]

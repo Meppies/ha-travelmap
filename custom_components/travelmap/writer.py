@@ -8,12 +8,17 @@ from __future__ import annotations
 import contextlib
 import os
 from pathlib import Path
+import stat
 import tempfile
 from typing import Any
 
 import yaml
 
 from .scanner import ROOT_PLACE, TRIP_FILES
+
+# Permissions of a trip.yaml that did not exist yet: what a plain file write
+# gives under the usual umask of 022.
+NEW_FILE_MODE = 0o644
 
 
 class TripFileError(Exception):
@@ -65,13 +70,22 @@ def _write(path: Path, header: str, data: dict[str, Any]) -> Path:
     """Write beside the file and swap, so a failure never leaves half a file.
 
     The temporary file has a unique name, so two writes to the same trip
-    cannot take each other's file away.
+    cannot take each other's file away. ``mkstemp`` creates it readable by
+    its owner only, so it takes the permissions of the file it replaces
+    (or ``NEW_FILE_MODE`` for a new one) before the swap.
     """
     body = yaml.safe_dump(data, sort_keys=False, allow_unicode=True, default_flow_style=False)
+    try:
+        mode = stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        mode = NEW_FILE_MODE
     handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     os.close(handle)
     try:
         Path(temporary).write_text(header + (body if data else ""), encoding="utf-8")
+        # Some network shares do not take permissions; the save goes on.
+        with contextlib.suppress(OSError):
+            os.chmod(temporary, mode)
         os.replace(temporary, path)
     except OSError:
         with contextlib.suppress(OSError):

@@ -12,11 +12,15 @@
  * Run from the repository root:
  *
  *   npm i playwright && npx playwright install chromium
- *   pip install homeassistant home-assistant-frontend
- *   node scripts/ci_probe.mjs
+ *   python3 -m venv /tmp/ha-probe
+ *   /tmp/ha-probe/bin/pip install homeassistant home-assistant-frontend
+ *   HA_PYTHON=/tmp/ha-probe/bin/python node scripts/ci_probe.mjs
  *
- * Environment: HA_PYTHON (python with Home Assistant installed),
- * PROBE_PORT (default 8199), PROBE_TIMEOUT (HA startup, default 180000 ms).
+ * Environment: HA_PYTHON (python with Home Assistant installed; Home
+ * Assistant refuses to start outside a virtual environment or container),
+ * PROBE_TIMEOUT (HA startup, default 180000 ms),
+ * PROBE_SCREENSHOT (where a failure screenshot goes, default
+ * probe-failure.png in the repository root).
  *
  * Exits 0 when the engine answers and the projection matches, 1 otherwise.
  */
@@ -31,11 +35,15 @@ import { chromium } from "playwright";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PY = process.env.HA_PYTHON || "python3";
-const PORT = Number(process.env.PROBE_PORT || 8199);
+// Home Assistant's own port. Setting another one in configuration.yaml makes
+// Home Assistant 2026.11 and later ask for confirmation and undo it after
+// five minutes, so the probe leaves the http section alone.
+const PORT = 8123;
 const BASE = `http://127.0.0.1:${PORT}`;
 const CLIENT_ID = `${BASE}/`;
 const START_TIMEOUT = Number(process.env.PROBE_TIMEOUT || 180000);
 const PAGE_TIMEOUT = 60000;
+const SCREENSHOT = process.env.PROBE_SCREENSHOT || path.join(ROOT, "probe-failure.png");
 
 // ----- Home Assistant -------------------------------------------------------
 
@@ -59,9 +67,6 @@ fs.writeFileSync(
     "default_config:",
     "history:",
     "frontend:",
-    "http:",
-    "  server_host: 127.0.0.1",
-    `  server_port: ${PORT}`,
     "lovelace:",
     "  mode: storage",
     "",
@@ -156,14 +161,14 @@ async function addIntegration() {
   const flows = await fetch(`${BASE}/api/config/config_entries/flow`, {
     method: "POST",
     headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ flow_id: "travelmap" }),
+    body: JSON.stringify({ handler: "travelmap" }),
   });
   const started = await flows.json();
   if (!flows.ok || !started.flow_id) throw new Error(`flow start failed: ${JSON.stringify(started)}`);
   const response = await fetch(`${BASE}/api/config/config_entries/flow/${started.flow_id}`, {
     method: "POST",
     headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ step_id: "user", path: tripsDir }),
+    body: JSON.stringify({ path: tripsDir }),
   });
   const result = await response.json();
   if (!response.ok || result.type !== "create_entry") {
@@ -171,18 +176,68 @@ async function addIntegration() {
   }
 }
 
-async function addDashboard() {
-  const response = await fetch(`${BASE}/api/lovelace/dashboard`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      title: "Probe",
-      show_in_sidebar: false,
-      url_path: "probe",
-      cards: [{ type: "custom:travelmap-card", height: "480px" }],
-    }),
+/** Run websocket commands in order and return their results. */
+async function websocket(commands) {
+  const socket = new WebSocket(`ws://127.0.0.1:${PORT}/api/websocket`);
+  const results = [];
+  let id = 0;
+  await new Promise((resolve, reject) => {
+    const next = () => {
+      if (id === commands.length) {
+        resolve();
+        return;
+      }
+      id += 1;
+      socket.send(JSON.stringify({ id, ...commands[id - 1] }));
+    };
+    socket.addEventListener("error", () => reject(new Error("websocket error")));
+    socket.addEventListener("message", (event) => {
+      const message = JSON.parse(event.data);
+      if (message.type === "auth_required") {
+        socket.send(JSON.stringify({ type: "auth", access_token: accessToken }));
+      } else if (message.type === "auth_ok") {
+        next();
+      } else if (message.type === "auth_invalid") {
+        reject(new Error(`websocket auth failed: ${message.message}`));
+      } else if (message.type === "result" && message.id === id) {
+        if (!message.success) {
+          reject(new Error(`${commands[id - 1].type} failed: ${JSON.stringify(message.error)}`));
+          return;
+        }
+        results.push(message.result);
+        next();
+      }
+    });
   });
-  if (!response.ok) throw new Error(`dashboard creation failed: ${await response.text()}`);
+  socket.close();
+  return results;
+}
+
+async function addDashboard() {
+  // Dashboards are made over the websocket API; there is no REST endpoint.
+  await websocket([
+    {
+      type: "lovelace/dashboards/create",
+      url_path: "travelmap-probe",
+      title: "Probe",
+      mode: "storage",
+      show_in_sidebar: false,
+      require_admin: false,
+    },
+    {
+      type: "lovelace/config/save",
+      url_path: "travelmap-probe",
+      config: {
+        views: [
+          {
+            title: "Probe",
+            panel: true,
+            cards: [{ type: "custom:travelmap-card", height: "480px" }],
+          },
+        ],
+      },
+    },
+  ]);
 }
 
 // ----- Browser ----------------------------------------------------------------
@@ -217,34 +272,47 @@ try {
   );
   const page = await context.newPage();
   page.on("console", (message) => logs.push(`${message.type()}: ${message.text()}`));
-  await page.goto(`${BASE}/lovelace/probe`, { waitUntil: "domcontentloaded" });
-  result = await page.waitForFunction(
-    () => {
-      const stack = [document];
-      while (stack.length) {
-        const node = stack.pop();
-        const card = node.querySelector("travelmap-card");
-        if (card && card._engineMap) {
-          const engine = card._engineMap();
-          if (engine) {
-            const projection = engine.getProjection ? engine.getProjection() : undefined;
-            return {
-              projection: projection ? projection.type : "unknown",
-              markers: card._markers ? card._markers.size : -1,
-            };
+  await page.goto(`${BASE}/travelmap-probe/0`, { waitUntil: "domcontentloaded" });
+  // The card sets the projection once the map style has loaded, so wait for
+  // the state it is meant to reach; on a timeout, report the last one seen.
+  try {
+    const handle = await page.waitForFunction(
+      () => {
+        const stack = [document];
+        while (stack.length) {
+          const node = stack.pop();
+          const card = node.querySelector("travelmap-card");
+          if (card && card._engineMap) {
+            const engine = card._engineMap();
+            if (engine) {
+              const projection = engine.getProjection ? engine.getProjection() : undefined;
+              const state = {
+                projection: projection ? projection.type : "unknown",
+                markers: card._markers ? card._markers.size : -1,
+              };
+              window.__travelmapProbe = state;
+              return state.projection === "mercator" && state.markers >= 1 ? state : null;
+            }
+          }
+          for (const element of node.querySelectorAll("*")) {
+            if (element.shadowRoot) stack.push(element.shadowRoot);
           }
         }
-        for (const element of node.querySelectorAll("*")) {
-          if (element.shadowRoot) stack.push(element.shadowRoot);
-        }
-      }
-      return null;
-    },
-    null,
-    { timeout: PAGE_TIMEOUT },
-  );
-  if (result.projection !== "mercator" || result.markers < 1) {
-    throw new Error(`unexpected page state: ${JSON.stringify(result)}`);
+        return null;
+      },
+      null,
+      { timeout: PAGE_TIMEOUT },
+    );
+    // waitForFunction hands back a handle to the value, not the value itself.
+    result = await handle.jsonValue();
+    await handle.dispose();
+  } catch (err) {
+    const last = await page.evaluate(() => window.__travelmapProbe ?? null);
+    throw new Error(
+      last
+        ? `unexpected page state after ${PAGE_TIMEOUT} ms: ${JSON.stringify(last)}`
+        : `the card never reached its map engine (${err.message})`,
+    );
   }
   console.log(`PROBE OK: engine reachable, projection mercator, ${result.markers} marker(s).`);
 } catch (err) {
@@ -253,8 +321,8 @@ try {
   try {
     const pages = browser && browser.contexts()[0] ? browser.contexts()[0].pages() : [];
     if (pages.length) {
-      await pages[0].screenshot({ path: path.join(base, "failure.png"), fullPage: true });
-      console.error(`screenshot: ${path.join(base, "failure.png")}`);
+      await pages[0].screenshot({ path: SCREENSHOT, fullPage: true });
+      console.error(`screenshot: ${SCREENSHOT}`);
     }
   } catch {
     /* the screenshot is best effort */
