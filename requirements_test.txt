@@ -3,3 +3,4 @@ pytest-cov
 mypy
 types-PyYAML
 ruff
+habluetooth<10
